@@ -1,0 +1,248 @@
+<!DOCTYPE html>
+<html lang="en">
+
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>VisionTrace - Smart City Command Center</title>
+    <style>
+        * {
+            box-sizing: border-box;
+            margin: 0;
+            padding: 0;
+        }
+
+        body {
+            font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif;
+            background-color: #0b0f19;
+            color: #e2e8f0;
+            display: flex;
+            flex-direction: column;
+            height: 100vh;
+        }
+
+        header {
+            background-color: #111827;
+            padding: 15px 20px;
+            border-bottom: 2px solid #1f2937;
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+        }
+
+        header h1 {
+            font-size: 20px;
+            color: #38bdf8;
+            letter-spacing: 1px;
+        }
+
+        .status-badge {
+            background-color: #059669;
+            padding: 5px 10px;
+            border-radius: 20px;
+            font-size: 12px;
+            font-weight: bold;
+        }
+
+        .main-container {
+            display: grid;
+            grid-template-columns: 3fr 1fr;
+            gap: 20px;
+            padding: 20px;
+            flex: 1;
+            overflow: hidden;
+        }
+
+        .video-section {
+            background-color: #111827;
+            border-radius: 10px;
+            border: 1px solid #1f2937;
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+            justify-content: center;
+            position: relative;
+            padding: 10px;
+        }
+
+        .video-section h3 {
+            align-self: flex-start;
+            margin-bottom: 10px;
+            color: #94a3b8;
+            font-size: 14px;
+        }
+
+        canvas {
+            width: 100%;
+            max-width: 720px;
+            background-color: #000;
+            border-radius: 6px;
+            border: 2px solid #334155;
+        }
+
+        .sidebar {
+            display: flex;
+            flex-direction: column;
+            gap: 20px;
+        }
+
+        .card {
+            background-color: #111827;
+            border: 1px solid #1f2937;
+            border-radius: 10px;
+            padding: 20px;
+        }
+
+        .card h2 {
+            font-size: 16px;
+            margin-bottom: 15px;
+            color: #94a3b8;
+            border-bottom: 1px solid #1f2937;
+            padding-bottom: 8px;
+        }
+
+        .counter {
+            font-size: 48px;
+            font-weight: bold;
+            color: #38bdf8;
+            text-align: center;
+            margin: 10px 0;
+        }
+
+        #alert-panel {
+            flex: 1;
+            display: flex;
+            flex-direction: column;
+            overflow-y: auto;
+            max-height: 350px;
+        }
+
+        .alert-banner {
+            background-color: #7f1d1d;
+            border-left: 5px solid #ef4444;
+            color: #fca5a5;
+            padding: 12px;
+            margin-bottom: 10px;
+            border-radius: 4px;
+            animation: blink 1.5s infinite;
+            font-size: 13px;
+        }
+
+        @keyframes blink {
+            0% {
+                opacity: 1;
+            }
+
+            50% {
+                opacity: 0.7;
+            }
+
+            100% {
+                opacity: 1;
+            }
+        }
+    </style>
+</head>
+
+<body>
+
+    <header>
+        <h1>VisionTrace // Intelligent Video Surveillance</h1>
+        <div class="status-badge" id="ws-status">CONNECTING...</div>
+    </header>
+
+    <div class="main-container">
+        <div class="video-section">
+            <h3>LIVE FEED: CAMERA_CENTRAL_01</h3>
+            <canvas id="videoCanvas"></canvas>
+        </div>
+
+        <div class="sidebar">
+            <div class="card">
+                <h2>LANE DENSITY</h2>
+                <div class="counter" id="density-count">0</div>
+                <p style="text-align: center; color: #64748b; font-size: 12px;">Active Tracked Vehicles</p>
+            </div>
+
+            <div class="card" id="alert-panel">
+                <h2>INCIDENT LOGS (REAL-TIME)</h2>
+                <div id="alerts-container">
+                    <p style="color: #64748b; font-size: 13px;" id="no-alerts">No anomalies detected currently.</p>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <script>
+        const canvas = document.getElementById('videoCanvas');
+        const ctx = canvas.getContext('2d');
+        const statusBadge = document.getElementById('ws-status');
+        const densityCount = document.getElementById('density-count');
+        const alertsContainer = document.getElementById('alerts-container');
+        const noAlertsText = document.getElementById('no-alerts');
+
+        // Web Audio Context for Emergency Sound Trigger
+        const audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+        function playWarningBeep() {
+            let osc = audioCtx.createOscillator();
+            let gain = audioCtx.createGain();
+            osc.type = "sine";
+            osc.frequency.value = 800; // Alert tone frequency
+            gain.gain.setValueAtTime(0.1, audioCtx.currentTime);
+            osc.connect(gain);
+            gain.connect(audioCtx.destination);
+            osc.start();
+            osc.stop(audioCtx.currentTime + 0.15);
+        }
+
+        // Connect to FastAPI WebSocket Pipeline
+        const ws = new WebSocket('ws://127.0.0.1:8000/ws/stream');
+        ws.binaryType = "blob";
+
+        ws.onopen = () => {
+            statusBadge.innerText = "SYSTEM ACTIVE";
+            statusBadge.style.backgroundColor = "#059669";
+        };
+
+        ws.onclose = () => {
+            statusBadge.innerText = "SYSTEM DISCONNECTED";
+            statusBadge.style.backgroundColor = "#dc2626";
+        };
+
+        ws.onmessage = async (event) => {
+            if (typeof event.data === "string") {
+                // Handle Metadata Object
+                const data = JSON.parse(event.data);
+                densityCount.innerText = data.density;
+
+                if (data.alert) {
+                    noAlertsText.style.display = "none";
+
+                    // Create dynamic warning element
+                    const alertDiv = document.createElement('div');
+                    alertDiv.className = 'alert-banner';
+                    alertDiv.innerText = `[${new Date().toLocaleTimeString()}] ${data.alert}`;
+
+                    alertsContainer.insertBefore(alertDiv, alertsContainer.firstChild);
+                    playWarningBeep();
+
+                    // Auto-remove alert banner after 5 seconds
+                    setTimeout(() => { alertDiv.remove(); }, 5000);
+                }
+            } else if (event.data instanceof Blob) {
+                // Handle Video Binary Frame Rendering
+                const blob = event.data;
+                const img = new Image();
+                img.src = URL.createObjectURL(blob);
+                img.onload = () => {
+                    canvas.width = img.width;
+                    canvas.height = img.height;
+                    ctx.drawImage(img, 0, 0);
+                    URL.revokeObjectURL(img.src);
+                };
+            }
+        };
+    </script>
+</body>
+
+</html>
